@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { BarChart3, Mail, MessageCircle, TrendingUp, DollarSign, Receipt, AlertCircle } from 'lucide-react';
+import { BarChart3, Mail, MessageCircle, TrendingUp, DollarSign, Receipt, AlertCircle, Download } from 'lucide-react';
 import { useAuth } from '../store/AuthContext.jsx';
 import { callGasApi } from '../services/gasClient.mjs';
 import { offlineDb } from '../services/offlineDb.mjs';
@@ -14,6 +14,7 @@ export function AnalyticsPage() {
   const [startDate, setStartDate] = useState(firstDayYear);
   const [endDate, setEndDate] = useState(today);
   const [rows, setRows] = useState([]);
+  const [detail, setDetail] = useState({ top_products: [], payment_breakdown: {} });
   const [loading, setLoading] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
 
@@ -43,6 +44,13 @@ export function AnalyticsPage() {
       const safeRows = data || [];
       setRows(safeRows);
       await offlineDb.saveSummaryRows(safeRows);
+
+      const det = await callGasApi('report.analytics_detail', {
+        start_date: startDate,
+        end_date: endDate,
+        outlet_id: user?.outlet_id || 'ALL'
+      }, session.token);
+      if (det) setDetail(det);
     } catch (err) {
       console.warn('Gagal memuat Daily_Summary:', err.message);
     } finally {
@@ -76,6 +84,21 @@ export function AnalyticsPage() {
     }
   };
 
+  const handleExportCsv = () => {
+    const headers = ['Tanggal', 'Outlet', 'Transaksi', 'Net Sales', 'COGS', 'Gross Profit', 'Expense', 'Void'];
+    const lines = [headers.join(',')];
+    rows.forEach((r) => {
+      lines.push([r.date, r.outlet_id, r.tx_count, r.net_sales, r.total_cogs, r.gross_profit, r.expense_total, r.void_count].join(','));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kiziy_report_${startDate}_${endDate}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="max-w-6xl mx-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -102,6 +125,10 @@ export function AnalyticsPage() {
             <MessageCircle className="w-3.5 h-3.5" />
             <span>Share WA</span>
           </a>
+          <button type="button" onClick={handleExportCsv} disabled={rows.length === 0} className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1 disabled:opacity-40">
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
         </div>
       </div>
 
@@ -169,6 +196,40 @@ export function AnalyticsPage() {
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2">
+          <h3 className="text-xs font-bold text-slate-800">Produk Terlaris (Fast Moving)</h3>
+          {detail.top_products.length === 0 ? (
+            <p className="text-xs text-slate-400">Belum ada data produk terjual pada periode ini.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {detail.top_products.map((p) => (
+                <div key={p.sku} className="flex justify-between text-xs py-1 border-b border-slate-100">
+                  <span className="font-medium text-slate-800">{p.name} ({p.qty_sold}x)</span>
+                  <span className="font-bold text-slate-900">{formatRupiah(p.revenue)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-2">
+          <h3 className="text-xs font-bold text-slate-800">Rekap Metode Pembayaran</h3>
+          {Object.keys(detail.payment_breakdown).length === 0 ? (
+            <p className="text-xs text-slate-400">Belum ada data pembayaran pada periode ini.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {Object.entries(detail.payment_breakdown).map(([method, amt]) => (
+                <div key={method} className="flex justify-between text-xs py-1 border-b border-slate-100">
+                  <span className="font-semibold text-slate-700">{method}</span>
+                  <span className="font-bold text-emerald-700">{formatRupiah(amt)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

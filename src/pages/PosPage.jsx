@@ -17,6 +17,8 @@ export function PosPage() {
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [cart, setCart] = useState([]);
   const [cartDiscount, setCartDiscount] = useState(0);
+  const [discountType, setDiscountType] = useState('RP'); // 'RP' | 'PERCENT'
+  const [roundingStep, setRoundingStep] = useState(0); // 0 | 100 | 500
   const [applyTax, setApplyTax] = useState(false);
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -38,8 +40,13 @@ export function PosPage() {
   const variants = bootstrapData?.variants || [];
   const categories = bootstrapData?.categories || [];
   const tierPrices = bootstrapData?.tier_prices || [];
+  const unitConversions = bootstrapData?.unit_conversions || [];
   const stockBalances = bootstrapData?.stock_balances || [];
+  const customers = bootstrapData?.customers || [];
+  const vouchers = bootstrapData?.vouchers || [];
   const paymentMethods = bootstrapData?.payment_methods || [{ method_id: 'PM_CASH', name: 'Tunai' }];
+  const selectedCustomer = customers.find((c) => c.customer_id === selectedCustomerId) || null;
+  const memberTier = selectedCustomer?.member_tier || 'ALL';
   const outletId = user?.outlet_id === 'ALL' ? 'OUTLET_MAIN' : (user?.outlet_id || 'OUTLET_MAIN');
 
   const catalogItems = useMemo(() => {
@@ -129,10 +136,21 @@ export function PosPage() {
 
   const subtotal = cart.reduce((sum, c) => sum + Number(c.line_total || 0), 0);
   const totalCartQty = cart.reduce((sum, c) => sum + Number(c.qty || 0), 0);
-  const discountVal = Math.min(subtotal, Number(cartDiscount || 0));
+  const matchedVoucher = voucherCode.trim()
+    ? vouchers.find((v) => String(v.voucher_code).toUpperCase() === voucherCode.trim().toUpperCase() && v.is_active !== false)
+    : null;
+  const voucherDiscount = matchedVoucher
+    ? (matchedVoucher.discount_type === 'PERCENT' ? Math.round(subtotal * (Number(matchedVoucher.discount_value || 0) / 100)) : Number(matchedVoucher.discount_value || 0))
+    : 0;
+  const rawGlobalDisc = discountType === 'PERCENT'
+    ? Math.round(subtotal * (Math.min(100, Number(cartDiscount || 0)) / 100))
+    : Number(cartDiscount || 0);
+  const discountVal = Math.min(subtotal, rawGlobalDisc + voucherDiscount);
   const afterDiscount = Math.max(0, subtotal - discountVal);
   const taxTotal = applyTax ? Math.round(afterDiscount * 0.11) : 0;
-  const grandTotal = afterDiscount + taxTotal;
+  const rawTotal = afterDiscount + taxTotal;
+  const roundingVal = roundingStep > 0 ? (Math.round(rawTotal / roundingStep) * roundingStep) - rawTotal : 0;
+  const grandTotal = rawTotal + roundingVal;
 
   const totalPaid = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
   const changeAmount = Math.max(0, totalPaid - grandTotal);
@@ -180,8 +198,9 @@ export function PosPage() {
       subtotal,
       discount_total: discountVal,
       tax_total: taxTotal,
-      rounding: 0,
+      rounding: roundingVal,
       grand_total: grandTotal,
+      customer_id: selectedCustomerId || '',
       customer_email: customerEmail.trim(),
       customer_phone: customerPhone.trim(),
       items: cart,
@@ -289,24 +308,69 @@ const productCards = filteredItems.map((item) => {
   );
 });
 
-const cartRows = cart.map((c) => (
-  <div key={c.variant_id} className="flex items-center justify-between gap-2 py-2 border-b border-slate-100">
-    <div className="min-w-0 flex-1">
-      <p className="text-xs font-semibold text-slate-900 truncate">{c.product_name_snapshot}</p>
-      <p className="text-[11px] text-slate-500">{formatRupiah(c.unit_price)} x {c.qty}</p>
+const updateCartUnit = (variantId, convId) => {
+  const catalogItem = catalogItems.find((i) => i.variant_id === variantId);
+  const conv = unitConversions.find((u) => u.conv_id === convId);
+  setCart((prev) => prev.map((c) => {
+    if (c.variant_id !== variantId) return c;
+    const mult = conv ? Number(conv.multiplier_to_base || 1) : 1;
+    const unitName = conv ? conv.unit_name : 'pcs';
+    const price = conv && Number(conv.unit_price) > 0
+      ? Number(conv.unit_price)
+      : (catalogItem ? resolveVariantPrice(catalogItem, c.qty * mult, tierPrices, memberTier) * mult : c.unit_price);
+    const itemDisc = Number(c.discount_amount || 0);
+    return {
+      ...c,
+      unit_name: unitName,
+      base_qty_deducted: c.qty * mult,
+      unit_price: price,
+      line_total: Math.max(0, (c.qty * price) - itemDisc)
+    };
+  }));
+};
+
+const updateCartItemDiscount = (variantId, discAmount) => {
+  const disc = Math.max(0, Number(discAmount || 0));
+  setCart((prev) => prev.map((c) => c.variant_id === variantId
+    ? { ...c, discount_amount: disc, line_total: Math.max(0, (c.qty * c.unit_price) - disc) }
+    : c
+  ));
+};
+
+const cartRows = cart.map((c) => {
+  const itemConvs = unitConversions.filter((u) => u.variant_id === c.variant_id);
+  return (
+    <div key={c.variant_id} className="py-2 border-b border-slate-100 space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-slate-900 truncate">{c.product_name_snapshot}</p>
+          <p className="text-[11px] text-slate-500">{formatRupiah(c.unit_price)} / {c.unit_name}</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={() => updateCartQty(c.variant_id, -1)} className="p-1 rounded bg-slate-100 hover:bg-slate-200">
+            <Minus className="w-3 h-3" />
+          </button>
+          <span className="w-6 text-center text-xs font-bold">{c.qty}</span>
+          <button type="button" onClick={() => updateCartQty(c.variant_id, 1)} className="p-1 rounded bg-slate-100 hover:bg-slate-200">
+            <Plus className="w-3 h-3" />
+          </button>
+        </div>
+        <p className="text-xs font-bold text-slate-900 w-20 text-right">{formatRupiah(c.line_total)}</p>
+      </div>
+      <div className="flex items-center gap-2 text-[11px]">
+        {itemConvs.length > 0 && (
+          <select onChange={(e) => updateCartUnit(c.variant_id, e.target.value)} className="px-1.5 py-0.5 border border-slate-200 rounded bg-slate-50">
+            <option value="">pcs (1x)</option>
+            {itemConvs.map((u) => (
+              <option key={u.conv_id} value={u.conv_id}>{u.unit_name} ({u.multiplier_to_base}x)</option>
+            ))}
+          </select>
+        )}
+        <input type="number" min="0" placeholder="Diskon item (Rp)" value={c.discount_amount || ''} onChange={(e) => updateCartItemDiscount(c.variant_id, e.target.value)} className="w-28 px-1.5 py-0.5 border border-slate-200 rounded text-[11px]" />
+      </div>
     </div>
-    <div className="flex items-center gap-1">
-      <button type="button" onClick={() => updateCartQty(c.variant_id, -1)} className="p-1 rounded bg-slate-100 hover:bg-slate-200">
-        <Minus className="w-3 h-3" />
-      </button>
-      <span className="w-6 text-center text-xs font-bold">{c.qty}</span>
-      <button type="button" onClick={() => updateCartQty(c.variant_id, 1)} className="p-1 rounded bg-slate-100 hover:bg-slate-200">
-        <Plus className="w-3 h-3" />
-      </button>
-    </div>
-    <p className="text-xs font-bold text-slate-900 w-20 text-right">{formatRupiah(c.line_total)}</p>
-  </div>
-));
+  );
+});
 
 return (
   <div className="max-w-7xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -382,17 +446,48 @@ return (
         </div>
 
         <div className="space-y-3 border-t border-slate-200 pt-3">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Diskon (Rp)</label>
-              <input type="number" min="0" value={cartDiscount} onChange={handleDiscountInput} className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" />
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Diskon Nota</label>
+              <div className="flex gap-1">
+                <input type="number" min="0" value={cartDiscount} onChange={handleDiscountInput} className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg" />
+                <button type="button" onClick={() => setDiscountType((t) => t === 'RP' ? 'PERCENT' : 'RP')} className="px-2 py-1 text-[11px] font-bold bg-slate-100 border border-slate-300 rounded-lg">
+                  {discountType === 'RP' ? 'Rp' : '%'}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">Pembulatan</label>
+              <select value={roundingStep} onChange={(e) => setRoundingStep(Number(e.target.value))} className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-lg bg-white">
+                <option value={0}>Tidak Ada</option>
+                <option value={100}>Rp 100</option>
+                <option value={500}>Rp 500</option>
+              </select>
             </div>
             <div className="flex items-end pb-1.5">
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
                 <input type="checkbox" checked={applyTax} onChange={handleToggleTax} className="rounded text-brand-600" />
-                <span>Tambah PPN 11%</span>
+                <span>PPN 11%</span>
               </label>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <select value={selectedCustomerId} onChange={(e) => {
+              const cid = e.target.value;
+              setSelectedCustomerId(cid);
+              const cust = customers.find((c) => c.customer_id === cid);
+              if (cust) {
+                if (cust.email) setCustomerEmail(cust.email);
+                if (cust.phone) setCustomerPhone(cust.phone);
+              }
+            }} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white">
+              <option value="">Pelanggan Umum ({memberTier})</option>
+              {customers.map((c) => (
+                <option key={c.customer_id} value={c.customer_id}>{c.name} ({c.member_tier})</option>
+              ))}
+            </select>
+            <input type="text" value={voucherCode} onChange={(e) => setVoucherCode(e.target.value)} placeholder={matchedVoucher ? 'Voucher Aktif!' : 'Kode Voucher (Opsional)'} className={matchedVoucher ? 'px-2.5 py-1.5 text-xs border border-emerald-400 bg-emerald-50 rounded-lg' : 'px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg'} />
           </div>
 
           <div className="grid grid-cols-2 gap-2">
@@ -528,7 +623,7 @@ return (
 
     {scannerOpen && (
       <Suspense fallback={null}>
-        <BarcodeScannerModal title="Scan Barcode Penjualan" onDetected={handleBarcodeDetected} onClose={handleCloseScanner} />
+        <BarcodeScannerModal title="Scan Barcode Penjualan" allowContinuous={true} onDetected={handleBarcodeDetected} onClose={handleCloseScanner} />
       </Suspense>
     )}
   </div>

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
-import { Camera, X, Keyboard, CheckCircle2, AlertTriangle, Loader2, Aperture, ImagePlus, Flashlight, Focus, ZoomIn } from 'lucide-react';
+import { Camera, X, Keyboard, CheckCircle2, AlertTriangle, Loader2, Aperture, ImagePlus, Flashlight, Focus, ZoomIn, Repeat } from 'lucide-react';
 
 const SUPPORTED_FORMATS = [
   Html5QrcodeSupportedFormats.EAN_13,
@@ -12,6 +12,8 @@ const SUPPORTED_FORMATS = [
   Html5QrcodeSupportedFormats.ITF,
   Html5QrcodeSupportedFormats.QR_CODE
 ];
+
+const SCAN_COOLDOWN_MS = 1500;
 
 function playScanBeep() {
   try {
@@ -32,15 +34,20 @@ function playScanBeep() {
   }
 }
 
-export function BarcodeScannerModal({ title, onDetected, onClose }) {
+export function BarcodeScannerModal({ title, allowContinuous = false, onDetected, onClose }) {
   const containerId = 'kiziy-barcode-reader';
   const scannerRef = useRef(null);
   const trackRef = useRef(null);
   const mountedRef = useRef(true);
+  const cooldownMapRef = useRef(new Map());
+  const continuousRef = useRef(false);
   const onDetectedRef = useRef(onDetected);
   const onCloseRef = useRef(onClose);
   onDetectedRef.current = onDetected;
   onCloseRef.current = onClose;
+
+  const [continuousMode, setContinuousMode] = useState(false);
+  continuousRef.current = continuousMode;
 
   const [scanStatus, setScanStatus] = useState('STARTING');
   const [statusMessage, setStatusMessage] = useState('Mengaktifkan kamera & autofokus...');
@@ -53,14 +60,33 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
 
   const completeScan = (rawCode) => {
     if (!mountedRef.current || !rawCode) return;
-    mountedRef.current = false;
     const cleanCode = String(rawCode).trim();
+    const now = Date.now();
+    const lastSeen = cooldownMapRef.current.get(cleanCode) || 0;
+
+    // Anti-double-scan cooldown 1.5 detik untuk mencegah item ter-scan ganda
+    if (now - lastSeen < SCAN_COOLDOWN_MS) return;
+    cooldownMapRef.current.set(cleanCode, now);
+
     setDetectedCode(cleanCode);
     setScanStatus('SUCCESS');
     setStatusMessage('Barcode berhasil terbaca: ' + cleanCode);
     playScanBeep();
     if (navigator.vibrate) navigator.vibrate(80);
 
+    if (continuousRef.current) {
+      onDetectedRef.current(cleanCode);
+      setTimeout(() => {
+        if (mountedRef.current) {
+          setDetectedCode('');
+          setScanStatus('SCANNING');
+          setStatusMessage('Mode Beruntun aktif — Silakan scan barang berikutnya.');
+        }
+      }, 900);
+      return;
+    }
+
+    mountedRef.current = false;
     if (scannerRef.current && scannerRef.current.isScanning) {
       scannerRef.current.stop().catch((stopErr) => {
         console.debug('Stop scanner:', stopErr?.message);
@@ -84,7 +110,6 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
       trackRef.current = track;
       const caps = track.getCapabilities ? track.getCapabilities() : {};
 
-      // Aktifkan continuous autofocus jika didukung hardware kamera
       if (caps.focusMode && caps.focusMode.includes('continuous')) {
         await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
       }
@@ -114,14 +139,13 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
     });
     scannerRef.current = scanner;
 
-    // Area scan lebar (92% lebar) agar quiet-zone barcode 1D tidak terpotong
+    // Area scan lebar (92% lebar) tanpa memaksa aspectRatio agar optimal di HP portrait maupun desktop
     const scanConfig = {
       fps: 24,
       qrbox: (viewW, viewH) => ({
         width: Math.floor(viewW * 0.92),
         height: Math.min(200, Math.floor(viewH * 0.62))
-      }),
-      aspectRatio: 1.777778
+      })
     };
 
     async function startCamera() {
@@ -141,9 +165,8 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
       await applyCameraFocusAndCapabilities();
 
       setScanStatus('SCANNING');
-      setStatusMessage('Autofokus aktif — Sejajarkan barcode secara mendatar di kotak.');
+      setStatusMessage('Autofokus aktif — Sejajarkan barcode pada garis merah.');
 
-      // Parallel native BarcodeDetector pass (jika browser mendukung) untuk deteksi 1D super cepat
       if ('BarcodeDetector' in window) {
         try {
           const detector = new window.BarcodeDetector({
@@ -170,7 +193,7 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
       hintTimer = setTimeout(() => {
         if (mountedRef.current) {
           setScanStatus('SLOW_HINT');
-          setStatusMessage('Tips: Ketuk layar kamera untuk fokus ulang, nyalakan Flash, atau tekan "Tangkap Foto".');
+          setStatusMessage('Tips: Ketuk layar untuk fokus ulang, nyalakan Flash, atau tekan "Tangkap Foto".');
         }
       }, 8000);
     }
@@ -271,7 +294,7 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
       if (!blob) throw new Error('Gagal mengambil gambar.');
       const file = new File([blob], 'capture.png', { type: 'image/png' });
 
-      if (scannerRef.current && scannerRef.current.isScanning) {
+      if (scannerRef.current && scannerRef.current.isScanning && !continuousRef.current) {
         await scannerRef.current.stop();
       }
       const result = await scannerRef.current.scanFile(file, false);
@@ -289,7 +312,7 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
     setScanStatus('DECODING');
     setStatusMessage('Memproses gambar barcode...');
     try {
-      if (scannerRef.current && scannerRef.current.isScanning) {
+      if (scannerRef.current && scannerRef.current.isScanning && !continuousRef.current) {
         await scannerRef.current.stop();
       }
       const fileScanner = new Html5Qrcode(containerId, {
@@ -312,7 +335,8 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
     e.preventDefault();
     if (!manualCode.trim()) return;
     onDetectedRef.current(manualCode.trim());
-    onCloseRef.current();
+    if (!continuousRef.current) onCloseRef.current();
+    else setManualCode('');
   };
 
   const statusBoxClass = scanStatus === 'SUCCESS'
@@ -331,14 +355,28 @@ export function BarcodeScannerModal({ title, onDetected, onClose }) {
             <Camera className="w-4 h-4 text-brand-400" />
             <span>{title || 'Scan Barcode / QR Kamera'}</span>
           </h3>
-          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {allowContinuous && (
+              <button type="button" onClick={() => setContinuousMode((p) => !p)} className={continuousMode ? 'px-2 py-1 rounded-lg bg-emerald-500 text-slate-950 text-[11px] font-bold flex items-center gap-1' : 'px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-semibold flex items-center gap-1'}>
+                <Repeat className="w-3 h-3" />
+                <span>{continuousMode ? 'Beruntun ON' : 'Beruntun'}</span>
+              </button>
+            )}
+            <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-white">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-4 space-y-3">
           <div className="relative">
             <div id={containerId} onClick={handleRefocus} className="w-full min-h-[220px] bg-slate-900 rounded-xl overflow-hidden cursor-pointer" />
+            {/* Garis laser pemandu visual di tengah */}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div className="w-[85%] h-24 border-2 border-emerald-400/70 rounded-xl relative">
+                <div className="absolute inset-x-2 top-1/2 h-0.5 bg-rose-500/80" />
+              </div>
+            </div>
             <div className="absolute top-2 right-2 flex gap-1.5 z-10">
               <button type="button" onClick={handleRefocus} className="p-2 rounded-lg bg-slate-900/75 text-white hover:bg-slate-800 text-xs flex items-center gap-1" title="Fokus Ulang">
                 <Focus className="w-3.5 h-3.5" />

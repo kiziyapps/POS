@@ -56,6 +56,10 @@ function doPost(e) {
         AuthService.requirePermission(session, 'reports.view');
         return KiziyUtils.jsonResponse(true, handleGetSummaryRange_(payload.start_date, payload.end_date, payload.outlet_id));
 
+      case 'report.analytics_detail':
+        AuthService.requirePermission(session, 'reports.view');
+        return KiziyUtils.jsonResponse(true, handleGetAnalyticsDetail_(payload.start_date, payload.end_date, payload.outlet_id));
+
       case 'summary.reaggregate':
         AuthService.requirePermission(session, 'void.manage');
         return KiziyUtils.jsonResponse(true, KiziyUtils.withScriptLock(function () {
@@ -205,4 +209,46 @@ function handleGetSummaryRange_(startDate, endDate, outletId) {
     var matchOutlet = !outletId || outletId === 'ALL' || r.outlet_id === outletId;
     return matchDate && matchOutlet;
   });
+}
+
+function handleGetAnalyticsDetail_(startDate, endDate, outletId) {
+  var txShards = ShardManager.getShardsByDateRange('TX_SHARD', startDate || '2000-01-01', endDate || '2099-12-31');
+  var itemMap = {};
+  var payMap = {};
+
+  txShards.forEach(function (shard) {
+    var ss = SpreadsheetApp.openById(shard.spreadsheet_id);
+    var txs = KiziyUtils.sheetToObjects(ss.getSheetByName('Transactions'));
+    var validTxIds = {};
+    txs.forEach(function (t) {
+      var d = String(t.created_at || '').slice(0, 10);
+      var matchDate = (!startDate || d >= startDate) && (!endDate || d <= endDate);
+      var matchOutlet = !outletId || outletId === 'ALL' || t.outlet_id === outletId;
+      if (matchDate && matchOutlet && t.tx_status !== 'VOID') {
+        validTxIds[t.tx_id] = true;
+      }
+    });
+
+    KiziyUtils.sheetToObjects(ss.getSheetByName('Transaction_Items')).forEach(function (it) {
+      if (!validTxIds[it.tx_id]) return;
+      var key = it.sku || it.variant_id;
+      if (!itemMap[key]) {
+        itemMap[key] = { sku: key, name: it.product_name_snapshot || key, qty_sold: 0, revenue: 0 };
+      }
+      itemMap[key].qty_sold += Number(it.qty || 0);
+      itemMap[key].revenue += Number(it.line_total || 0);
+    });
+
+    KiziyUtils.sheetToObjects(ss.getSheetByName('Transaction_Payments')).forEach(function (p) {
+      if (!validTxIds[p.tx_id]) return;
+      var m = p.method_id || 'PM_CASH';
+      payMap[m] = (payMap[m] || 0) + Number(p.amount || 0);
+    });
+  });
+
+  var topProducts = Object.keys(itemMap).map(function (k) { return itemMap[k]; })
+    .sort(function (a, b) { return b.qty_sold - a.qty_sold; })
+    .slice(0, 10);
+
+  return { top_products: topProducts, payment_breakdown: payMap };
 }

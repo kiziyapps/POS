@@ -30,6 +30,14 @@ export function InventoryPage() {
   const outlets = bootstrapData?.outlets || [{ outlet_id: 'OUTLET_MAIN', name: 'KIZIY Store Pusat' }];
   const outletId = user?.outlet_id === 'ALL' ? 'OUTLET_MAIN' : (user?.outlet_id || 'OUTLET_MAIN');
 
+  const lowStockItems = useMemo(() => {
+    return variants.filter((v) => {
+      const bal = stockBalances.find((s) => s.balance_key === `${outletId}|${v.variant_id}`);
+      const qty = bal ? Number(bal.qty_on_hand || 0) : 0;
+      return qty <= Number(v.min_stock || 5);
+    });
+  }, [variants, stockBalances, outletId]);
+
   const handleFieldChange = (field, val) => setForm((prev) => ({ ...prev, [field]: val }));
   const handleSearchChange = (e) => setSearch(e.target.value);
   const handleOpenScanNew = () => setScanTarget('NEW_PRODUCT');
@@ -202,6 +210,13 @@ export function InventoryPage() {
 
       {subTab === 'CATALOG' && (
         <>
+          {lowStockItems.length > 0 && (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-center justify-between">
+              <span className="font-semibold">Peringatan Stok Menipis: {lowStockItems.length} SKU menyentuh batas minimum!</span>
+              <span className="text-[11px] font-bold">{lowStockItems.slice(0, 3).map((i) => i.sku).join(', ')}{lowStockItems.length > 3 ? '...' : ''}</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-1">
               <div className="relative flex-1 max-w-xs">
