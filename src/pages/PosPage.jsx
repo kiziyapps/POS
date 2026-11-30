@@ -20,6 +20,8 @@ export function PosPage() {
   const [discountType, setDiscountType] = useState('RP'); // 'RP' | 'PERCENT'
   const [roundingStep, setRoundingStep] = useState(0); // 0 | 100 | 500
   const [applyTax, setApplyTax] = useState(false);
+  const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [voucherCode, setVoucherCode] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [payments, setPayments] = useState([{ method_id: 'PM_CASH', amount: '' }]);
